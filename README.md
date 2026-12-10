@@ -28,13 +28,15 @@ def make_grid():
 
 ## Install in VS Code
 
-Build the extension (needs Node), then install it with Extensions → … → Install from VSIX:
+Build the extension and install it into VS Code (needs Node and the `code` command), then run
+**Developer: Reload Window**. Run the same command again after pulling changes:
 
 ```bash
-sh vscode/scripts/package.sh
+sh vscode/scripts/install.sh
 ```
 
-This produces `vscode/tensor-shapes-0.1.0.vsix`. The analyzer is bundled with the extension. It runs on the
+To only build `vscode/tensor-shapes-0.1.0.vsix`, run `sh vscode/scripts/package.sh` and install it with
+Extensions → … → Install from VSIX. The analyzer is bundled with the extension. It runs on the
 interpreter selected in the Python extension, or on `tensorShapes.pythonPath`, which needs `torch` installed.
 Shapes appear as hovers and inlay hints, and shape errors appear as diagnostics.
 
