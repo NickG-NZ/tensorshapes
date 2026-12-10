@@ -21,6 +21,18 @@ def make_grid():
     grid = torch.zeros(3, 172, 8)           # (3, 172, 8)
 ```
 
+## Install in VS Code
+
+Build the extension (needs Node), then install it with Extensions → … → Install from VSIX:
+
+```bash
+sh vscode/scripts/package.sh
+```
+
+This produces `vscode/tensor-shapes-0.1.0.vsix`. The analyzer is bundled with the extension. It runs on the
+interpreter selected in the Python extension, or on `tensorShapes.pythonPath`, which needs `torch` installed.
+Shapes appear as hovers and inlay hints, and shape errors appear as diagnostics.
+
 ## How it works
 
 - **Fake execution.** Functions run under PyTorch's `FakeTensorMode` with a symbolic `ShapeEnv`. Nothing is
@@ -46,7 +58,7 @@ Analysis imports the file and calls its functions, like a test runner does. It p
 (weight init, random generators), but a function that writes files or talks to the network will still do so.
 The VS Code extension does not run in untrusted workspaces.
 
-## Use
+## Command line
 
 ```bash
 uv sync
@@ -57,11 +69,6 @@ uv run tensorshapes examples/transformer.py
 ```
 
 `--json` prints machine-readable results, and `--server` speaks the JSON-lines protocol the extension uses.
-
-VS Code: install `vscode/tensor-shapes-0.1.0.vsix` (build with `sh vscode/scripts/package.sh`). Point
-`tensorShapes.pythonPath` at an interpreter that has `torch` installed, or let the Python extension's
-selected interpreter be used. The analyzer itself is bundled with the extension. Shapes appear as hovers and
-inlay hints, and shape errors appear as diagnostics.
 
 Tested with torch 2.6, 2.9 and current. Typical files take 1–3 s; each function has a 5 s budget.
 
