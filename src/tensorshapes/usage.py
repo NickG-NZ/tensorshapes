@@ -73,6 +73,12 @@ def rank_options(function: ast.FunctionDef | ast.AsyncFunctionDef | None) -> dic
                 for dim in dims:
                     if dim is not None:
                         at_least(owner, dim + 1 if dim >= 0 else -dim)
+                if node.func.attr in _REDUCTIONS:
+                    reduced = _int_tuple(node.args[0]) if node.args else None
+                    if reduced:  # `x.mean((-2, -1))` pools some dims and keeps at least one
+                        at_least(owner, len(reduced) + 1)
+                        for dim in reduced:
+                            at_least(owner, dim + 1 if dim >= 0 else -dim)
 
     options: dict[str, list[int]] = {}
     for name in parameters:
@@ -82,6 +88,16 @@ def rank_options(function: ast.FunctionDef | ast.AsyncFunctionDef | None) -> dic
             start = max(2, lower[name])
             options[name] = list(range(start, MAX_RANK + 1)) or [lower[name]]
     return options
+
+
+_REDUCTIONS = {"mean", "sum", "prod", "amax", "amin", "std", "var", "logsumexp", "norm", "flip"}
+
+
+def _int_tuple(node: ast.AST) -> list[int] | None:
+    if not isinstance(node, (ast.Tuple, ast.List)):
+        return None
+    values = [_int_constant(e) for e in node.elts]
+    return None if any(v is None for v in values) else values  # type: ignore[return-value]
 
 
 def default_rank_options() -> list[int]:

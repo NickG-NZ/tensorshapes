@@ -6,6 +6,7 @@ import __future__
 import ast
 import importlib
 import inspect
+import itertools
 import os
 import sys
 import time
@@ -178,16 +179,18 @@ class FileAnalysis:
         self.functions.append(report)
         deadline = time.monotonic() + self.time_budget
         branches = BranchAssumptions()
-        run = self._run_entry(entry, module, branches, deadline, rank_choice=0, include_optional=False)
+        run = self._run_entry(entry, module, branches, deadline, rank_choice={}, include_optional=False)
         first_failure: EntryRun | None = None
+        tried = [run.context.rank_choice]
         while run.error is not None and time.monotonic() < deadline:
-            # Inputs we invented may be what failed: try other ranks, or passing the optional tensors.
+            # Inputs we invented may be what failed: try passing the optional tensors, or other ranks.
             first_failure = first_failure or run
             context = run.context
             if context.optional_tensors and not context.include_optional_tensors:
                 variant = (context.rank_choice, True)
-            elif context.guessed_ranks and context.rank_choice + 1 < context.rank_alternatives:
-                variant = (context.rank_choice + 1, False)
+            elif (choice := _next_rank_choice(context.rank_option_counts, tried)) is not None:
+                tried.append(choice)
+                variant = (choice, context.include_optional_tensors)
             else:
                 break
             run = self._run_entry(
@@ -218,7 +221,7 @@ class FileAnalysis:
         branches: BranchAssumptions,
         deadline: float,
         *,
-        rank_choice: int,
+        rank_choice: dict[str, int],
         include_optional: bool,
     ) -> EntryRun:
         """Call an entry point; re-run with adjusted hints or branch assumptions while that might help."""
@@ -310,7 +313,7 @@ class FileAnalysis:
                 for argument in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]:
                     key = (first_line, node.name, argument.arg)
                     labels = self.parameters.pick(key, self.owners.get(node.lineno))
-                    if labels:
+                    if labels and labels.label() != f"= {argument.arg}":
                         hints.append(self._hint(argument, "parameter", labels, inlay=True, name_only=True))
         for key in self.expressions.by_key:
             line, col, end_line, end_col = key
@@ -490,6 +493,22 @@ def _is_test_file(path: str) -> bool:
     """Tests run real side effects (files, subprocesses) and take fixtures; they are not analyzed."""
     name = os.path.basename(path)
     return name.startswith("test_") or name.endswith("_test.py") or name == "conftest.py"
+
+
+MAX_RANK_VARIANTS = 24
+
+
+def _next_rank_choice(option_counts: dict[str, int], tried: list[dict[str, int]]) -> dict[str, int] | None:
+    """The most likely untried combination of guessed ranks: fewest steps away from each parameter's first guess."""
+    keys = sorted(option_counts)
+    if not keys or len(tried) >= MAX_RANK_VARIANTS:
+        return None
+    seen = {tuple(choice.get(k, 0) for k in keys) for choice in tried}
+    ranges = [range(min(option_counts[k], 4)) for k in keys]
+    for combo in sorted(itertools.product(*ranges), key=lambda c: (sum(c), max(c), c)):
+        if combo not in seen:
+            return dict(zip(keys, combo, strict=True))
+    return None
 
 
 def _describe_assumptions(context: BuildContext) -> str:

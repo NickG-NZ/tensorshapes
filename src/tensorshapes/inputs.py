@@ -47,9 +47,9 @@ class BuildContext:
 
     symbols: SymbolTable
     function_node: FunctionNodeLookup
-    rank_choice: int = 0
-    guessed_ranks: dict[str, int] = dataclasses.field(default_factory=dict)
-    rank_alternatives: int = 1  # how many rank choices are worth trying
+    rank_choice: dict[str, int] = dataclasses.field(default_factory=dict)  # guessed tensor key -> option index
+    guessed_ranks: dict[str, int] = dataclasses.field(default_factory=dict)  # parameter name -> rank used
+    rank_option_counts: dict[str, int] = dataclasses.field(default_factory=dict)  # key -> options worth trying
     include_optional_tensors: bool = False  # pass tensors for `x: Tensor | None = None` instead of None
     optional_tensors: list[str] = dataclasses.field(default_factory=list)
 
@@ -169,9 +169,9 @@ class InputBuilder:
 
     def guessed_tensor(self, name: str, key: str) -> torch.Tensor:
         options = self._ranks.get(name) or default_rank_options()
-        rank = options[min(self.context.rank_choice, len(options) - 1)]
+        rank = options[min(self.context.rank_choice.get(key, 0), len(options) - 1)]
         self.context.guessed_ranks[name] = rank
-        self.context.rank_alternatives = max(self.context.rank_alternatives, len(options))
+        self.context.rank_option_counts[key] = len(options)
         sizes = [self._symint(f"{key}#{i}", f"{name}{i}", None, guessed=True) for i in range(rank)]
         return torch.empty(sizes, dtype=self._dtypes.get(name, torch.float32))
 

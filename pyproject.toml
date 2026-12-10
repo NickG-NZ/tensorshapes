@@ -30,6 +30,7 @@ torch = { index = "pytorch-cpu" }
 dev = ["pytest>=8", "ruff>=0.6", "jaxtyping>=0.2.36", "torch>=2.5", "numpy"]
 
 [tool.ruff]
+extend-exclude = ["*.md"]
 line-length = 120
 target-version = "py311"
 

@@ -12,6 +12,9 @@ def forward(self, x: Float[Tensor, "B T D"]):
                                             # (B, n_heads, T, D//n_heads)
 def conv_stem(images: Float[Tensor, "N 3 H W"]):
     features = conv(images)                 # (N, 32, (H - 1)//2 + 1, (W - 1)//2 + 1)
+def fuse(image: Float[Tensor, "B C H W"], history: Float[Tensor, "B T J"]):
+    features = torch.cat([image.mean((-2, -1)), history.flatten(1)], -1)
+                                            # (B, C + J*T)
 def make_grid():
     grid = torch.zeros(3, 172, 8)           # (3, 172, 8)
 ```

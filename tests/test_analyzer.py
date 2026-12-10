@@ -485,3 +485,29 @@ def test_test_functions_are_not_run(tmp_path):
     )
     assert [f.name for f in result.functions] == ["helper"]
     assert not (tmp_path / "side-effect.txt").exists()
+
+
+def test_concat_sums_sizes_and_guessed_ranks_are_searched_per_parameter(tmp_path):
+    result, lines = analyze(
+        tmp_path,
+        """
+        import torch
+        from jaxtyping import Float
+        from torch import Tensor
+
+        def fuse(image: Float[Tensor, "B C H W"], history: Float[Tensor, "B T J"]):
+            features = torch.cat([image.mean((-2, -1)), history.flatten(1)], dim=-1)
+            padded = torch.cat([history, history[:, -1:]], dim=1)
+            return features, padded
+
+        def fuse_plain(image, joints):
+            pooled = image.mean((-2, -1))
+            features = torch.cat([pooled, joints], dim=-1)
+            return features
+        """,
+    )
+    assert [f.status for f in result.functions] == ["ok", "ok"], result.functions
+    assert label(result, lines, "features = torch.cat([image", "features") == "(B, C + J*T)"
+    assert label(result, lines, "padded =", "padded") == "(B, T + 1, J)"
+    assert label(result, lines, "def fuse_plain", "image", kind="parameter") == "(image0, image1, image2, image3)"
+    assert label(result, lines, "features = torch.cat([pooled", "features") == "(image0, image1 + joints1)"
