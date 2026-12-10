@@ -2,6 +2,8 @@
 
 Shows PyTorch tensor shapes in VS Code: `torch.Tensor(B, n_heads, T, D//n_heads)` instead of `torch.Tensor`.
 
+![Inlay hints showing tensor shapes in an attention block](docs/vscode.png)
+
 Each function in the file runs once on fake tensors whose sizes are symbols. The shapes that come out keep the
 names of the variables they came from.
 
