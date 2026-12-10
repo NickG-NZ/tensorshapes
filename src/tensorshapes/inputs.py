@@ -200,7 +200,9 @@ class InputBuilder:
             return int(name.split("=", 1)[1])
         if name not in self.dims:
             if name.isidentifier() or name.startswith("*") or name == "...":
-                self.dims[name] = self._symint(f"{self.scope}:{name}", name, None, annotation_dim=True)
+                # A variadic `*ticks` (or `...`) stands for one dim here, shown without the star.
+                shown = "batch_dims" if name == "..." else name.lstrip("*")
+                self.dims[name] = self._symint(f"{self.scope}:{name}", shown, None, annotation_dim=True)
             else:
                 self.dims[name] = self._expression_dim(name)
         return self.dims[name]

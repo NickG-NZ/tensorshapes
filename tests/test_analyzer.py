@@ -567,3 +567,24 @@ def test_checks_that_reject_guessed_inputs_are_not_reported_as_shape_errors(tmp_
     assert [d.severity for d in result.diagnostics] == ["hint"]
     definition = next(i for i, line in enumerate(lines) if line.startswith("def project"))
     assert result.diagnostics[0].range[0] == definition  # on the function name, not the raise
+
+
+def test_results_inside_library_modules_are_not_shown_at_the_call(tmp_path):
+    result, lines = analyze(
+        tmp_path,
+        """
+        import torch
+        from jaxtyping import Float
+        from torch import Tensor, nn
+
+        def pool(maps: Float[Tensor, "B 96 H W"], stats: Float[Tensor, "*ticks F"]):
+            spatial = nn.Sequential(nn.Conv2d(96, 16, 1), nn.GELU(), nn.AdaptiveAvgPool2d((3, 3)))
+            pooled = spatial(maps)
+            flat = stats.flatten()
+            return pooled, flat
+        """,
+    )
+    assert result.functions[0].status == "ok", result.functions
+    assert label(result, lines, "pooled = spatial", "spatial(maps)", kind="expression") == "(B, 16, 3, 3)"
+    assert label(result, lines, "def pool", "stats", kind="parameter") == "(ticks, F)"
+    assert label(result, lines, "flat = stats", "flat") == "(F*ticks)"

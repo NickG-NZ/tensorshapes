@@ -8,6 +8,7 @@ Three sources of observations, all keyed by source positions in the analyzed fil
 
 from __future__ import annotations
 
+import os
 import signal
 import sys
 import threading
@@ -136,10 +137,15 @@ class Recorder:
     # ---- expression results --------------------------------------------------------------------------
 
     def record_result(self, value: Any) -> None:
+        """Record an op or module result at the user's expression that called it directly.
+
+        Results produced inside library code (the conv inside ``nn.Sequential``, ``F.conv2d`` inside
+        ``nn.Conv2d``) are not attributed to the user's call, which would show them as alternative shapes.
+        """
         frame = sys._getframe(2)
-        while frame is not None and not self.is_own_code(frame.f_code):
+        while frame is not None and _is_dispatch_plumbing(frame.f_code.co_filename):
             frame = frame.f_back
-        if frame is not None:
+        if frame is not None and self.is_own_code(frame.f_code):
             self._record_expression(frame, value)
 
     def _record_expression(self, frame: FrameType, value: Any) -> None:
@@ -165,6 +171,27 @@ class Recorder:
 
     def _module_forward_hook(self, module: torch.nn.Module, inputs: Any, output: Any) -> None:
         self.record_result(output)
+
+
+_TORCH_DIR = os.path.dirname(torch.__file__)
+_OWN_DIR = os.path.dirname(__file__)
+_PLUMBING = {
+    os.path.join(_TORCH_DIR, *parts)
+    for parts in (
+        ("overrides.py",),
+        ("_tensor.py",),
+        ("_compile.py",),
+        ("_jit_internal.py",),
+        ("nn", "modules", "module.py"),
+        ("utils", "_device.py"),
+        ("utils", "_contextlib.py"),
+    )
+}
+
+
+def _is_dispatch_plumbing(filename: str) -> bool:
+    """Frames between a call in user code and the op/module it called (dispatch, wrappers, our patches)."""
+    return filename in _PLUMBING or filename.startswith(_OWN_DIR)
 
 
 @contextmanager
