@@ -1,3 +1,4 @@
+import sys
 import textwrap
 from pathlib import Path
 
@@ -588,3 +589,69 @@ def test_results_inside_library_modules_are_not_shown_at_the_call(tmp_path):
     assert label(result, lines, "pooled = spatial", "spatial(maps)", kind="expression") == "(B, 16, 3, 3)"
     assert label(result, lines, "def pool", "stats", kind="parameter") == "(ticks, F)"
     assert label(result, lines, "flat = stats", "flat") == "(F*ticks)"
+
+
+def test_missing_packages_get_one_hint_and_do_not_block_other_functions(tmp_path):
+    (tmp_path / "helpers.py").write_text("import not_installed_dep\n\nSCALE = 3\n")
+    result, lines = analyze(
+        tmp_path,
+        """
+        import torch
+        from not_installed_pkg.policies import Policy
+        from helpers import SCALE
+
+        def run(policy: Policy, obs):
+            return policy.act(obs)
+
+        def grow(x: torch.Tensor, n: int):
+            out = x.new_zeros(n, SCALE)
+            return out
+        """,
+    )
+    hints = [d for d in result.diagnostics if "is not installed in" in d.message]
+    assert sorted(d.message.split()[1] for d in hints) == ["not_installed_dep", "not_installed_pkg"], hints
+    assert all(d.severity == "hint" for d in hints)
+    assert not [d for d in result.diagnostics if d.severity in ("info", "warning", "error")], result.diagnostics
+    statuses = {f.name: (f.status, f.message) for f in result.functions}
+    assert statuses["run"] == (
+        "skipped",
+        "'policy' is a not_installed_pkg.policies.Policy, and not_installed_pkg is not installed",
+    )
+    assert statuses["grow"][0] == "ok"
+    assert label(result, lines, "out =", "out") == "(n, 3)"
+    assert not [name for name in sys.modules if name.startswith("not_installed")]  # stand-ins are removed afterwards
+
+
+def test_non_shape_failures_are_skipped_with_a_reason(tmp_path):
+    result, lines = analyze(
+        tmp_path,
+        """
+        import abc
+        import argparse
+        import torch
+
+        class Task(abc.ABC):
+            @abc.abstractmethod
+            def reward(self, x: torch.Tensor) -> torch.Tensor: ...
+
+            def scaled(self, x: torch.Tensor):
+                return self.reward(x) * 2
+
+        def cmd_train(args: argparse.Namespace):
+            return args.steps
+
+        def load(n: int):
+            return torch.load(f"/nonexistent/{n}.pt")
+
+        def allocate(n: int, device: torch.device | str):
+            buffer = torch.zeros(n, 3, device=device)
+            return buffer
+        """,
+    )
+    statuses = {f.name: (f.status, f.message) for f in result.functions}
+    assert statuses["Task.scaled"][0] == "skipped" and "abstract" in statuses["Task.scaled"][1]
+    assert statuses["cmd_train"] == ("skipped", "'args' is parsed command-line arguments")
+    assert statuses["load"][0] == "skipped" and statuses["load"][1].startswith("reads or writes files")
+    assert statuses["allocate"][0] == "ok", statuses["allocate"]
+    assert label(result, lines, "buffer =", "buffer") == "(n, 3)"
+    assert not [d for d in result.diagnostics if d.severity in ("info", "warning", "error")], result.diagnostics

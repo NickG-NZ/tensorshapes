@@ -15,6 +15,7 @@ import builtins
 import dataclasses
 import inspect
 import textwrap
+import types
 import typing
 from collections.abc import Callable
 from typing import Any
@@ -22,6 +23,7 @@ from typing import Any
 import sympy
 import torch
 
+from tensorshapes.missing import Placeholder
 from tensorshapes.symbols import SymbolTable
 from tensorshapes.usage import default_rank_options, dtype_guesses, rank_options
 
@@ -129,8 +131,16 @@ class InputBuilder:
             return False
         if _allows_none(annotation):
             return None
+        if _accepts(annotation, torch.device):
+            return default if has_default and default is not None else torch.device("cpu")
+        if _accepts(annotation, torch.dtype):
+            return default if has_default and default is not None else torch.float32
+        if isinstance(annotation, type) and (reason := _not_synthesized(annotation)):
+            raise UnsupportedInput(f"'{name}' is {reason}")
         if _is_constructible_class(annotation):
             return self.instance_of(annotation)
+        if isinstance(annotation, Placeholder):
+            raise UnsupportedInput(f"'{name}' is a {annotation.path}, and {annotation.package} is not installed")
         described = getattr(annotation, "__name__", None) or str(annotation)
         raise UnsupportedInput(f"cannot synthesize '{name}' ({described})")
 
@@ -152,6 +162,8 @@ class InputBuilder:
         """Build an object by synthesizing its constructor's arguments."""
         if self.depth >= MAX_CONSTRUCTION_DEPTH:
             raise UnsupportedInput(f"cannot construct {cls.__name__}: nested too deeply")
+        if inspect.isabstract(cls) or getattr(cls, "_is_protocol", False):
+            raise UnsupportedInput(f"{cls.__name__} is abstract; its concrete subclasses are analyzed instead")
         init = cls.__init__
         if init is object.__init__:
             return cls()
@@ -344,6 +356,22 @@ def _optional_tensor(annotation: Any) -> Any:
 
 def _allows_none(annotation: Any) -> bool:
     return type(None) in typing.get_args(annotation)
+
+
+def _accepts(annotation: Any, cls: type) -> bool:
+    """``annotation`` is ``cls`` or a union that includes it (``torch.device | str``)."""
+    if annotation is cls:
+        return True
+    return typing.get_origin(annotation) in (typing.Union, types.UnionType) and cls in typing.get_args(annotation)
+
+
+def _not_synthesized(cls: type) -> str | None:
+    """Why values of this type are not made up for analysis (they are not about tensor shapes)."""
+    if cls.__module__ == "argparse" and cls.__name__ == "Namespace":
+        return "parsed command-line arguments"
+    if cls.__module__ == "numpy" and cls.__name__ == "ndarray":
+        return "a numpy array (only torch tensors are analyzed)"
+    return None
 
 
 def _is_constructible_class(annotation: Any) -> bool:

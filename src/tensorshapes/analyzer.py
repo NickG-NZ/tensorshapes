@@ -29,6 +29,7 @@ from tensorshapes.inputs import (
     resolve_annotations,
     tensor_spec,
 )
+from tensorshapes.missing import MissingDependency, missing_package, placeholder_imports
 from tensorshapes.patches import symbolic_friendly_torch, symbolic_len
 from tensorshapes.recorder import AnalysisTimeout, Observed, Recorder, SequenceValue, SizeValue, TensorValue
 from tensorshapes.report import AnalysisResult, ColumnMapper, Diagnostic, FunctionReport, ShapeHint
@@ -149,6 +150,7 @@ class FileAnalysis:
             # Routes composite ops (e.g. matmul) through Python decompositions that keep sizes symbolic, as
             # torch.compile does; without it older torch versions turn symbolic sizes into concrete ones.
             stack.enter_context(enable_python_dispatcher())
+            self.placeholders = stack.enter_context(placeholder_imports())
             self._execute_module(tree, module)
             for entry in [] if _is_test_file(self.path) else _entry_points(tree):
                 self._analyze_entry(entry, module)
@@ -164,13 +166,32 @@ class FileAnalysis:
                 if _skip_top_level(statement):
                     continue
                 code = compile(ast.Module([statement], []), self.path, "exec", flags=flags, dont_inherit=True)
-                try:
-                    exec(code, module.__dict__)
-                except BaseException as error:
-                    if isinstance(error, KeyboardInterrupt):
-                        raise
-                    self._report_error(error, statement, "module-level code", severity="info")
+                for _ in range(MAX_MISSING_PACKAGES):
+                    try:
+                        exec(code, module.__dict__)
+                    except BaseException as error:
+                        if isinstance(error, KeyboardInterrupt):
+                            raise
+                        if self._use_placeholder(error, statement):
+                            continue  # retry the statement with a stand-in for the missing package
+                        if not isinstance(error, MissingDependency):  # the import already has a hint
+                            self._report_error(error, statement, "module-level code", severity="info")
+                    break
         self._absorb(recorder, "<module>", {})
+
+    def _use_placeholder(self, error: BaseException, statement: ast.AST) -> bool:
+        """For an import of a package that is not installed: say so once, and stand in for it."""
+        package = missing_package(error)
+        if package is None or package in self.placeholders.packages:
+            return False
+        self.placeholders.packages.add(package)
+        span = self._range_of(statement)
+        message = (
+            f"tensor-shapes: {package} is not installed in {sys.executable}, so code that uses it gets no shapes. "
+            "Install it there, or point tensorShapes.pythonPath at an environment that has it."
+        )
+        self.diagnostics.append(Diagnostic((span[0], span[1], span[0], span[1] + 6), "hint", message))
+        return True
 
     # ---- entry points --------------------------------------------------------------------------------
 
@@ -197,6 +218,8 @@ class FileAnalysis:
                 entry, module, branches, deadline, rank_choice=variant[0], include_optional=variant[1]
             )
         if run.unsupported:
+            if isinstance(run.error, MissingDependency):
+                self._absorb(run.recorder, entry.qualname, run.aliases)
             report.status, report.message = "skipped", run.unsupported
             self._name_diagnostic(entry, f"tensor-shapes skipped {entry.qualname}: {run.unsupported}")
             return
@@ -267,6 +290,13 @@ class FileAnalysis:
             except BaseException as error:
                 if isinstance(error, KeyboardInterrupt):
                     raise
+                if self._use_placeholder(error, entry.node):
+                    continue
+                if isinstance(error, MissingDependency) or (reason := _not_a_shape_problem(error)):
+                    run.error = error
+                    run.unsupported = str(error) if isinstance(error, MissingDependency) else reason
+                    run.aliases = self.symbols.local_aliases(builder.named_symbols)
+                    return run
                 retry = attempt < MAX_ATTEMPTS - 1 and not isinstance(error, AnalysisTimeout)
                 fix = self.symbols.propose_hint_fix(mark) if retry else None
                 if fix is not None and fix not in applied:  # a repeated fix means the hints are cycling
@@ -514,6 +544,20 @@ def _raised_by_user_code(error: BaseException) -> bool:
     return not innermost.startswith((os.path.dirname(torch.__file__), os.path.dirname(__file__)))
 
 
+def _not_a_shape_problem(error: BaseException) -> str | None:
+    """Failures from what the function does besides tensor math, which fake tensors cannot stand in for."""
+    if isinstance(error, OSError):
+        return f"reads or writes files ({_short_message(error)})"
+    message = str(error)
+    if ".numpy() is not supported for tensor subclasses" in message or "Cannot access data pointer" in message:
+        return "needs tensor values (converts to numpy or reads data)"
+    if "_apply(): Couldn't swap" in message:
+        return "moves parameters between devices"
+    if "not linked with support for cuda" in message or "Torch not compiled with CUDA" in message:
+        return "needs a CUDA device"
+    return None
+
+
 def _raise_line(error: BaseException, path: str) -> int | None:
     """1-based line of the innermost frame in the analyzed file."""
     line = None
@@ -530,6 +574,7 @@ def _is_test_file(path: str) -> bool:
 
 
 MAX_RANK_VARIANTS = 24
+MAX_MISSING_PACKAGES = 8  # retries of one statement, each standing in for one more missing package
 
 
 def _next_rank_choice(option_counts: dict[str, int], tried: list[dict[str, int]]) -> dict[str, int] | None:
