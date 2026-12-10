@@ -32,7 +32,7 @@ from tensorshapes.inputs import (
 from tensorshapes.patches import symbolic_friendly_torch, symbolic_len
 from tensorshapes.recorder import AnalysisTimeout, Observed, Recorder, SequenceValue, SizeValue, TensorValue
 from tensorshapes.report import AnalysisResult, ColumnMapper, Diagnostic, FunctionReport, ShapeHint
-from tensorshapes.symbols import HintStore, SymbolTable
+from tensorshapes.symbols import HintFix, HintStore, SymbolTable
 
 MAX_ATTEMPTS = 24
 MAX_SHAPES_SHOWN = 3
@@ -204,15 +204,38 @@ class FileAnalysis:
             run = first_failure
         self._absorb(run.recorder, entry.qualname, run.aliases)
         assumptions = _describe_assumptions(run.context)
-        if run.error is not None:
+        if run.error is None:
+            report.message = f"{assumptions}; annotate for exact names" if assumptions else ""
+            self._check_return(entry, module, run.builder, run.result, run.aliases)
+            self._run_with_optional_tensors(entry, module, run, deadline)
+        elif run.context.guessed_ranks and _raised_by_user_code(run.error):
+            # The function's own input checks rejected shapes we made up: a gap in our guess, not a bug.
+            report.status = "unresolved"
+            line = _raise_line(run.error, self.path)
+            where = f" on line {line}" if line else ""
+            unannotated = ", ".join(run.context.guessed_ranks)
+            report.message = (
+                f"could not guess inputs that pass the check{where} ({_short_message(run.error)}); "
+                f"annotate {unannotated} with shapes"
+            )
+            self._name_diagnostic(entry, f"tensor-shapes ({entry.qualname}): {report.message}")
+        else:
             report.status = "error"
             # With invented inputs a failure may be our guess, not the code: don't raise a warning for it.
             context = f"{entry.qualname} with {assumptions}" if assumptions else entry.qualname
             severity = "info" if assumptions else "warning"
             report.message = self._report_error(run.error, entry.node, context, severity=severity, aliases=run.aliases)
-        else:
-            report.message = f"{assumptions}; annotate for exact names" if assumptions else ""
-            self._check_return(entry, module, run.builder, run.result, run.aliases)
+
+    def _run_with_optional_tensors(self, entry: EntryPoint, module: types.ModuleType, run: EntryRun, deadline: float):
+        """Also show the branches that use `x: Tensor | None = None` when a tensor is passed."""
+        context = run.context
+        if not context.optional_tensors or context.include_optional_tensors or time.monotonic() >= deadline:
+            return
+        with_optional = self._run_entry(
+            entry, module, BranchAssumptions(), deadline, rank_choice=context.rank_choice, include_optional=True
+        )
+        if with_optional.error is None and not with_optional.unsupported:
+            self._absorb(with_optional.recorder, entry.qualname, with_optional.aliases)
 
     def _run_entry(
         self,
@@ -225,6 +248,7 @@ class FileAnalysis:
         include_optional: bool,
     ) -> EntryRun:
         """Call an entry point; re-run with adjusted hints or branch assumptions while that might help."""
+        applied: set[HintFix] = set()
         for attempt in range(MAX_ATTEMPTS):
             context = BuildContext(
                 self.symbols, self.function_nodes, rank_choice=rank_choice, include_optional_tensors=include_optional
@@ -245,7 +269,8 @@ class FileAnalysis:
                     raise
                 retry = attempt < MAX_ATTEMPTS - 1 and not isinstance(error, AnalysisTimeout)
                 fix = self.symbols.propose_hint_fix(mark) if retry else None
-                if fix is not None:
+                if fix is not None and fix not in applied:  # a repeated fix means the hints are cycling
+                    applied.add(fix)
                     self.symbols.hints.apply(fix)
                     continue
                 if retry and _raised_by_user_code(error) and branches.flip_latest():
@@ -487,6 +512,15 @@ def _raised_by_user_code(error: BaseException) -> bool:
         return False
     innermost = frames[-1][0].f_code.co_filename
     return not innermost.startswith((os.path.dirname(torch.__file__), os.path.dirname(__file__)))
+
+
+def _raise_line(error: BaseException, path: str) -> int | None:
+    """1-based line of the innermost frame in the analyzed file."""
+    line = None
+    for frame, _ in _traceback_frames(error.__traceback__):
+        if frame.f_code.co_filename == path:
+            line = frame.f_lineno
+    return line
 
 
 def _is_test_file(path: str) -> bool:

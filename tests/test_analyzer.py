@@ -511,3 +511,59 @@ def test_concat_sums_sizes_and_guessed_ranks_are_searched_per_parameter(tmp_path
     assert label(result, lines, "padded =", "padded") == "(B, T + 1, J)"
     assert label(result, lines, "def fuse_plain", "image", kind="parameter") == "(image0, image1, image2, image3)"
     assert label(result, lines, "features = torch.cat([pooled", "features") == "(image0, image1 + joints1)"
+
+
+def test_validation_checks_steer_guessed_shapes_and_optional_branches_run(tmp_path):
+    result, lines = analyze(
+        tmp_path,
+        """
+        import torch
+        from torch import Tensor, nn
+
+        class Head(nn.Module):
+            def __init__(self, mean: Tensor, scale: Tensor):
+                super().__init__()
+                mean, scale = mean.flatten(), scale.flatten()
+                if mean.shape not in ((24,), (96,)) or scale.shape != mean.shape:
+                    raise ValueError("bad statistics")
+                self.register_buffer("mean", mean)
+                self.register_buffer("scale", scale)
+
+            def forward(self, maps: Tensor, robot: Tensor, future: Tensor | None = None) -> Tensor:
+                if maps.ndim != 5 or robot.shape != (len(maps), self.mean.numel()):
+                    raise ValueError("bad inputs")
+                if future is None:
+                    plan = maps.new_zeros(len(maps), 3)
+                else:
+                    if future.shape != (len(maps), 3, *maps.shape[2:]):
+                        raise ValueError("bad future")
+                    plan = future.mean((2, 3, 4))
+                return torch.cat([plan, (robot - self.mean) / self.scale], dim=1)
+        """,
+    )
+    assert result.functions[0].status == "ok", result.functions
+    assert label(result, lines, "def __init__", "mean", kind="parameter") in ("(24)", "(96)")
+    assert label(result, lines, "def __init__", "scale", kind="parameter") in ("(24)", "(96)")
+    future = label(result, lines, "def forward", "future", kind="parameter")
+    assert future == "(maps0, 3, maps2, maps3, maps4)"
+    assert label(result, lines, "plan = future", "plan") == "(maps0, 3)"
+    assert not [d for d in result.diagnostics if d.severity in ("warning", "error")], result.diagnostics
+
+
+def test_checks_that_reject_guessed_inputs_are_not_reported_as_shape_errors(tmp_path):
+    result, lines = analyze(
+        tmp_path,
+        """
+        import torch
+
+        def project(points):
+            if points.dtype != torch.float64:
+                raise TypeError("points must be float64")
+            return points @ points.T
+        """,
+    )
+    assert result.functions[0].status == "unresolved", result.functions
+    assert "annotate points" in result.functions[0].message
+    assert [d.severity for d in result.diagnostics] == ["hint"]
+    definition = next(i for i, line in enumerate(lines) if line.startswith("def project"))
+    assert result.diagnostics[0].range[0] == definition  # on the function name, not the raise

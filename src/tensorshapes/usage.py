@@ -29,7 +29,10 @@ def rank_options(function: ast.FunctionDef | ast.AsyncFunctionDef | None) -> dic
         return {}
     parameters = {a.arg for a in [*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs]}
     exact: dict[str, int] = {}
+    choices: dict[str, list[int]] = {}  # from `x.shape in ((24,), (8, 6))`
     lower: dict[str, int] = {}
+    same_rank: list[tuple[str, str]] = []  # `a.shape == b.shape`
+    starred: list[tuple[str, int, list[tuple[str, int]]]] = []  # `a.shape == (n, *b.shape[2:])`
 
     def at_least(name: str | None, rank: int) -> None:
         if name in parameters:
@@ -52,6 +55,24 @@ def rank_options(function: ast.FunctionDef | ast.AsyncFunctionDef | None) -> dic
                     pin(_ndim_owner(a), rank)
                 if isinstance(b, ast.Tuple) and not any(isinstance(e, ast.Starred) for e in b.elts):
                     pin(_shape_owner(a), len(b.elts))
+                elif isinstance(b, ast.Tuple) and (owner := _shape_owner(a)) in parameters:
+                    tails = [_shape_tail(e.value) for e in b.elts if isinstance(e, ast.Starred)]
+                    if all(tails):
+                        fixed = sum(not isinstance(e, ast.Starred) for e in b.elts)
+                        starred.append((owner, fixed, tails))  # type: ignore[arg-type]
+                other = _shape_owner(b)
+                if _shape_owner(a) in parameters and other in parameters:
+                    same_rank.append((_shape_owner(a), other))  # type: ignore[arg-type]
+        elif (
+            isinstance(node, ast.Compare)
+            and len(node.ops) == 1
+            and isinstance(node.ops[0], (ast.In, ast.NotIn))
+            and (owner := _shape_owner(node.left)) in parameters
+            and isinstance(node.comparators[0], (ast.Tuple, ast.List, ast.Set))
+        ):
+            lengths = [len(e.elts) for e in node.comparators[0].elts if isinstance(e, ast.Tuple)]
+            if lengths:
+                choices.setdefault(owner, list(dict.fromkeys(lengths)))
         elif isinstance(node, ast.Subscript):
             owner = _shape_owner(node.value)
             index = _int_constant(node.slice)
@@ -80,10 +101,24 @@ def rank_options(function: ast.FunctionDef | ast.AsyncFunctionDef | None) -> dic
                         for dim in reduced:
                             at_least(owner, dim + 1 if dim >= 0 else -dim)
 
+    for _ in range(2):  # resolve ranks that are stated relative to other parameters
+        for owner, fixed, tails in starred:
+            if all(name in exact for name, _ in tails):
+                pin(owner, fixed + sum(max(exact[name] - start, 0) for name, start in tails))
+        for a, b in same_rank:
+            for this, that in ((a, b), (b, a)):
+                if this not in exact and this not in choices:
+                    if that in exact:
+                        exact[this] = exact[that]
+                    elif that in choices:
+                        choices[this] = choices[that]
+
     options: dict[str, list[int]] = {}
     for name in parameters:
         if name in exact:
             options[name] = [exact[name]]
+        elif name in choices:
+            options[name] = choices[name]
         elif name in lower:
             start = max(2, lower[name])
             options[name] = list(range(start, MAX_RANK + 1)) or [lower[name]]
@@ -114,6 +149,16 @@ def _shape_owner(node: ast.AST) -> str | None:
         return _name(node.value)
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "size":
         return _name(node.func.value) if not node.args else None
+    return None
+
+
+def _shape_tail(node: ast.AST) -> tuple[str, int] | None:
+    """``("x", 2)`` for ``x.shape[2:]``."""
+    if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice) and node.slice.upper is None:
+        owner = _shape_owner(node.value)
+        start = _int_constant(node.slice.lower) if node.slice.lower is not None else 0
+        if owner and start is not None and start >= 0 and node.slice.step is None:
+            return owner, start
     return None
 
 
