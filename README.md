@@ -1,5 +1,13 @@
 # tensorshapes
 
+![version 0.1.0](https://img.shields.io/badge/version-0.1.0-blue)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
+![PyTorch 2.6+](https://img.shields.io/badge/pytorch-2.6%2B-EE4C2C?logo=pytorch&logoColor=white)
+![VS Code 1.85+](https://img.shields.io/badge/VS%20Code-1.85%2B-007ACC)
+![jaxtyping optional](https://img.shields.io/badge/jaxtyping-optional-8A2BE2)
+![uv](https://img.shields.io/badge/uv-managed-DE5FE9)
+![Ruff](https://img.shields.io/badge/code%20style-ruff-D7FF64)
+
 Shows PyTorch tensor shapes in VS Code: `torch.Tensor(B, n_heads, T, D//n_heads)` instead of `torch.Tensor`.
 
 ![Inlay hints showing tensor shapes in an attention block](docs/vscode.png)
