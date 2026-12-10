@@ -1,0 +1,42 @@
+[project]
+name = "tensorshapes"
+version = "0.1.0"
+description = "Infer symbolic PyTorch tensor shapes for editor hovers and inlay hints"
+readme = "README.md"
+authors = [{ name = "Nick", email = "nickmgoodson@gmail.com" }]
+requires-python = ">=3.11"
+# torch is deliberately not a dependency: the analyzer runs inside the user's own environment.
+dependencies = []
+
+[project.optional-dependencies]
+dev-torch = ["torch>=2.5"]
+
+[project.scripts]
+tensorshapes = "tensorshapes.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6", "jaxtyping>=0.2.36", "torch>=2.5", "numpy"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["F722"]  # jaxtyping shape strings
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::UserWarning"]

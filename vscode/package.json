@@ -1,0 +1,66 @@
+{
+  "name": "tensor-shapes",
+  "displayName": "Tensor Shapes",
+  "description": "Hover and inlay hints with symbolic PyTorch tensor shapes, inferred by running your code on fake tensors.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages", "Machine Learning"],
+  "main": "./src/extension.js",
+  "activationEvents": ["onLanguage:python"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Tensor Shapes executes the analyzed Python module (on fake tensors) to infer shapes."
+    }
+  },
+  "contributes": {
+    "commands": [
+      { "command": "tensorShapes.analyze", "title": "Tensor Shapes: Analyze Current File" },
+      { "command": "tensorShapes.restart", "title": "Tensor Shapes: Restart Analyzer" },
+      { "command": "tensorShapes.showOutput", "title": "Tensor Shapes: Show Log" }
+    ],
+    "configuration": {
+      "title": "Tensor Shapes",
+      "properties": {
+        "tensorShapes.pythonPath": {
+          "type": "string",
+          "default": "",
+          "description": "Python interpreter with torch installed. Empty: use the Python extension's selected interpreter."
+        },
+        "tensorShapes.trigger": {
+          "type": "string",
+          "enum": ["onType", "onSave"],
+          "default": "onType",
+          "description": "Re-analyze while typing (debounced) or only when the file is saved."
+        },
+        "tensorShapes.debounceMs": { "type": "number", "default": 800 },
+        "tensorShapes.timeoutSeconds": {
+          "type": "number",
+          "default": 60,
+          "description": "Restart the analyzer if one analysis takes longer than this."
+        },
+        "tensorShapes.inlayHints.assignments": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show shapes after assigned variables."
+        },
+        "tensorShapes.inlayHints.parameters": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show shapes after function parameters (usually already in their annotation)."
+        },
+        "tensorShapes.diagnostics": {
+          "type": "boolean",
+          "default": true,
+          "description": "Report shape errors and return-annotation mismatches as problems."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "package": "sh scripts/package.sh"
+  }
+}
